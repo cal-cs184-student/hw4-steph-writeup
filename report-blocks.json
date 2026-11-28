@@ -1,0 +1,513 @@
+[
+  {
+    "type": "h2",
+    "text": "Overview"
+  },
+  {
+    "type": "p",
+    "text": "This project represents a sheet of cloth as a grid of point masses joined by structural, shearing, and bending springs. Gravity and spring forces drive its motion; damped Verlet integration advances the positions. Positional constraints limit stretching, spatial hashing makes self-collision checks practical, and collision projections keep the sheet outside spheres and planes. The final stage renders the resulting mesh with diffuse, Blinn–Phong, texture, bump, displacement, and environment-mapped materials."
+  },
+  {
+    "type": "p",
+    "text": "A useful lesson is that the simulation and the renderer solve different problems. A lighting change alters how folds appear, while a change in stiffness or density alters the folds themselves. Bump mapping adds apparent detail through normals; displacement changes the geometry. The comparisons below keep other parameters fixed so these effects can be distinguished."
+  },
+  {
+    "type": "p",
+    "text": "Capture note: The figures in Parts \\(1\\)–\\(5\\) are native OpenGL framebuffer captures using <code>ClothSimulator::drawContents</code> and the submitted GLSL shaders. The capture tool loads deterministic C++ simulation checkpoints, pauses the simulation, and renders each requested material. Images are cropped to remove surrounding background; no cloth geometry, colors, or lighting have been retouched. Matched comparisons use the same crop and camera. The wind section also uses native OpenGL captures."
+  },
+  {
+    "type": "p",
+    "text": "Unless a caption states otherwise, the experiments use the supplied \\(50\\times 50\\) scenes, density \\(150\\), spring constant \\(5000\\), damping \\(0.2\\%\\), \\(90\\) simulated frames per second, and \\(30\\) substeps per frame. The solid cloth color is pale yellow, \\(\\mathrm{RGB}=(0.95,0.90,0.74)\\). Timings refer to simulated time, not the time required to generate a picture. Each experiment starts from the original scene with a fixed random seed. Density is reported in internal simulation units: the GUI shows density divided by ten (the default \\(150\\) appears as \\(15\\,\\mathrm{g/cm^2}\\)). Spring stiffness \\(k_s\\) in the physics sections is distinct from the specular coefficient in the lighting model."
+  },
+  {
+    "type": "h2",
+    "text": "Masses and springs"
+  },
+  {
+    "type": "p",
+    "text": "The grid stores masses in row-major order. Dividing each index by the corresponding number of intervals places the first and last masses at the requested sheet boundaries. A horizontal sheet lies at \\(y=1\\); a vertical sheet receives a small random \\(z\\) offset between \\(-0.001\\) and \\(0.001\\). The scene’s pinned index pairs mark the masses that must stay fixed. All masses are added before springs, so growing the mass vector cannot invalidate spring endpoint pointers."
+  },
+  {
+    "type": "p",
+    "text": "Each mass connects to its immediate left and upper neighbors with structural springs, to its two upper diagonal neighbors with shearing springs, and to neighbors two positions left or above with bending springs. Bounds checks prevent connections across grid edges. For a \\(50\\times 50\\) grid, this gives \\(2500\\) masses, \\(4900\\) structural springs, \\(4802\\) shearing springs, and \\(4800\\) bending springs."
+  },
+  {
+    "type": "figs",
+    "items": [
+      {
+        "src": "assets/grid-no-shear-0-Wireframe.png",
+        "caption": "<code>pinned2.json</code> at release: structural and bending springs, with shearing hidden."
+      },
+      {
+        "src": "assets/grid-shear-0-Wireframe.png",
+        "caption": "The same sheet with only shearing springs visible."
+      },
+      {
+        "src": "assets/grid-all-0-Wireframe.png",
+        "caption": "All three spring families visible, captured with the native wireframe shader."
+      }
+    ]
+  },
+  {
+    "type": "p",
+    "text": "The first view retains the horizontal and vertical grid structure. The shearing-only view reveals diagonal connections, while the final view combines both directions. Bending springs overlap shorter axis-aligned connections in projection because they join every second neighbor along the same rows and columns."
+  },
+  {
+    "type": "h2",
+    "text": "Simulation via numerical integration"
+  },
+  {
+    "type": "p",
+    "text": "At the start of each substep, every mass’s force accumulator is reset to mass times the sum of the external accelerations. Each enabled spring contributes Hooke’s-law forces to its endpoints with equal magnitude and opposite direction. Bending springs use \\(0.2\\) times the main spring constant. A zero-length spring is skipped during force normalization to avoid undefined directions."
+  },
+  {
+    "type": "equation",
+    "text": "\\[\\mathbf F_a=k_s\\left(\\|\\mathbf p_b-\\mathbf p_a\\|-\\ell_0\\right)\\frac{\\mathbf p_b-\\mathbf p_a}{\\|\\mathbf p_b-\\mathbf p_a\\|},\\qquad\\mathbf F_b=-\\mathbf F_a\\]"
+  },
+  {
+    "type": "p",
+    "text": "Verlet integration uses the displacement since the previous substep as a velocity estimate. The damping value is a percentage, so it is divided by \\(100\\) before scaling that displacement. The current position is saved into <code>last_position</code> after the new position is computed. Pinned masses are skipped during integration and collision projection."
+  },
+  {
+    "type": "equation",
+    "text": "\\[\\mathbf x_{n+1}=\\mathbf x_n+(1-d/100)(\\mathbf x_n-\\mathbf x_{n-1})+\\frac{\\mathbf F_n}{m}\\Delta t^2\\]"
+  },
+  {
+    "type": "p",
+    "text": "A positional pass corrects any spring longer than \\(1.1\\) times its rest length. Two free endpoints share the correction; if one endpoint is pinned, the free endpoint receives the entire correction. The pass is sequential: correcting one spring can slightly re-extend another, so it is a practical stretch limiter rather than a simultaneous exact solve. Primitive collision projection follows this pass, preventing a spring correction from leaving a mass inside a collider."
+  },
+  {
+    "type": "figs",
+    "items": [
+      {
+        "src": "assets/pinned-default-90-Phong.png",
+        "caption": "Default parameters, \\(1.00\\,\\mathrm{s}\\) after release."
+      },
+      {
+        "src": "assets/pinned-default-540-Phong.png",
+        "caption": "Default parameters, \\(6.00\\,\\mathrm{s}\\) after release."
+      }
+    ]
+  },
+  {
+    "type": "p",
+    "text": "Spring constant. With \\(k_s=500\\), the sheet stretches and sags more under its weight and retains more motion at the sampled time. With \\(k_s=50000\\), the stronger restoring forces hold the sheet closer to its unstretched shape. The \\(10\\%\\) stretch correction limits how far the soft sheet can deform, so reducing stiffness does not cause unrestricted stretching."
+  },
+  {
+    "type": "figs",
+    "items": [
+      {
+        "src": "assets/pinned-ks-low-90-Phong.png",
+        "caption": "\\(k_s=500\\); density \\(150\\); damping \\(0.2\\%\\); \\(t=1.00\\,\\mathrm{s}\\)."
+      },
+      {
+        "src": "assets/pinned-default-90-Phong.png",
+        "caption": "\\(k_s=5000\\) (default); density \\(150\\); damping \\(0.2\\%\\); \\(t=1.00\\,\\mathrm{s}\\)."
+      },
+      {
+        "src": "assets/pinned-ks-high-90-Phong.png",
+        "caption": "\\(k_s=50000\\); density \\(150\\); damping \\(0.2\\%\\); \\(t=1.00\\,\\mathrm{s}\\)."
+      },
+      {
+        "src": "assets/pinned-ks-low-540-Phong.png",
+        "caption": "\\(k_s=500\\); density \\(150\\); damping \\(0.2\\%\\); \\(t=6.00\\,\\mathrm{s}\\)."
+      },
+      {
+        "src": "assets/pinned-default-540-Phong.png",
+        "caption": "\\(k_s=5000\\) (default); density \\(150\\); damping \\(0.2\\%\\); \\(t=6.00\\,\\mathrm{s}\\)."
+      },
+      {
+        "src": "assets/pinned-ks-high-540-Phong.png",
+        "caption": "\\(k_s=50000\\); density \\(150\\); damping \\(0.2\\%\\); \\(t=6.00\\,\\mathrm{s}\\)."
+      }
+    ]
+  },
+  {
+    "type": "p",
+    "text": "Density. All masses have the same mass, computed as total sheet area times density divided by the number of masses. Increasing density increases gravitational force and inertia together, so free-fall acceleration stays the same. The spring acceleration per unit mass becomes weaker, however, producing more deformation. Lowering density makes the same springs effectively stiffer. In this model, multiplying stiffness by ten or dividing density by ten gives the same spring-acceleration scale; this explains the close correspondence between those comparisons."
+  },
+  {
+    "type": "figs",
+    "items": [
+      {
+        "src": "assets/pinned-density-low-90-Phong.png",
+        "caption": "Density \\(15\\); \\(k_s=5000\\); damping \\(0.2\\%\\); \\(t=1.00\\,\\mathrm{s}\\)."
+      },
+      {
+        "src": "assets/pinned-default-90-Phong.png",
+        "caption": "Density \\(150\\) (default); \\(k_s=5000\\); damping \\(0.2\\%\\); \\(t=1.00\\,\\mathrm{s}\\)."
+      },
+      {
+        "src": "assets/pinned-density-high-90-Phong.png",
+        "caption": "Density \\(1500\\); \\(k_s=5000\\); damping \\(0.2\\%\\); \\(t=1.00\\,\\mathrm{s}\\)."
+      },
+      {
+        "src": "assets/pinned-density-low-540-Phong.png",
+        "caption": "Density \\(15\\); \\(k_s=5000\\); damping \\(0.2\\%\\); \\(t=6.00\\,\\mathrm{s}\\)."
+      },
+      {
+        "src": "assets/pinned-default-540-Phong.png",
+        "caption": "Density \\(150\\) (default); \\(k_s=5000\\); damping \\(0.2\\%\\); \\(t=6.00\\,\\mathrm{s}\\)."
+      },
+      {
+        "src": "assets/pinned-density-high-540-Phong.png",
+        "caption": "Density \\(1500\\); \\(k_s=5000\\); damping \\(0.2\\%\\); \\(t=6.00\\,\\mathrm{s}\\)."
+      }
+    ]
+  },
+  {
+    "type": "p",
+    "text": "Damping. With damping set to zero, the sheet continues swinging and wrinkling long after release. At \\(2\\%\\), much more of the previous displacement is removed at every substep, slowing the initial fall and reducing oscillation. Damping acts \\(2700\\) times per simulated second here, so even a seemingly small percentage can strongly affect the transient motion. Comparing snapshots at equal times does not imply both simulations have already reached equilibrium."
+  },
+  {
+    "type": "figs",
+    "items": [
+      {
+        "src": "assets/pinned-damping-low-90-Phong.png",
+        "caption": "Damping \\(0\\%\\); \\(k_s=5000\\); density \\(150\\); \\(t=1.00\\,\\mathrm{s}\\)."
+      },
+      {
+        "src": "assets/pinned-default-90-Phong.png",
+        "caption": "Damping \\(0.2\\%\\) (default); \\(k_s=5000\\); density \\(150\\); \\(t=1.00\\,\\mathrm{s}\\)."
+      },
+      {
+        "src": "assets/pinned-damping-high-90-Phong.png",
+        "caption": "Damping \\(2\\%\\); \\(k_s=5000\\); density \\(150\\); \\(t=1.00\\,\\mathrm{s}\\)."
+      },
+      {
+        "src": "assets/pinned-damping-low-540-Phong.png",
+        "caption": "Damping \\(0\\%\\); \\(k_s=5000\\); density \\(150\\); \\(t=6.00\\,\\mathrm{s}\\)."
+      },
+      {
+        "src": "assets/pinned-default-540-Phong.png",
+        "caption": "Damping \\(0.2\\%\\) (default); \\(k_s=5000\\); density \\(150\\); \\(t=6.00\\,\\mathrm{s}\\)."
+      },
+      {
+        "src": "assets/pinned-damping-high-540-Phong.png",
+        "caption": "Damping \\(2\\%\\); \\(k_s=5000\\); density \\(150\\); \\(t=6.00\\,\\mathrm{s}\\)."
+      },
+      {
+        "src": "assets/pinned4-900-Phong.png",
+        "caption": "<code>pinned4.json</code> at rest after \\(10.00\\,\\mathrm{s}\\), with default physical parameters. Four fixed corners support the sagging sheet."
+      }
+    ]
+  },
+  {
+    "type": "h2",
+    "text": "Collisions with spheres and planes"
+  },
+  {
+    "type": "p",
+    "text": "For a sphere, a mass at or inside the radius is projected radially to the sphere’s surface. The vector from <code>last_position</code> to that target is multiplied by \\(1-f\\), where \\(f\\) is the friction coefficient, before being added to <code>last_position</code>. If a mass is exactly at the center, the previous radial direction is used; if that is also zero, a fixed upward direction supplies a finite fallback. Pinned masses remain unchanged."
+  },
+  {
+    "type": "p",
+    "text": "For a plane, dot products with the unit normal determine which side contained the previous and current positions. A crossing triggers a projection to the plane plus a small surface offset on the original side. The correction from <code>last_position</code> is again scaled by \\(1-f\\). Treating an initial signed distance of zero as the positive side catches bottom-row masses that begin on the plane and immediately move downward."
+  },
+  {
+    "type": "p",
+    "text": "The order of these operations matters. During verification, resolving contacts before the spring constraints allowed later spring corrections to push masses below the plane. On the next step, both positions could already be below it, so a crossing test would miss the contact. Moving primitive collision resolution after the spring pass prevents that failure."
+  },
+  {
+    "type": "figs",
+    "items": [
+      {
+        "src": "assets/sphere-500-900-Phong.png",
+        "caption": "<code>sphere.json</code>, \\(k_s=500\\), after \\(10.00\\,\\mathrm{s}\\)."
+      },
+      {
+        "src": "assets/sphere-5000-900-Phong.png",
+        "caption": "<code>sphere.json</code>, default \\(k_s=5000\\), after \\(10.00\\,\\mathrm{s}\\)."
+      },
+      {
+        "src": "assets/sphere-50000-900-Phong.png",
+        "caption": "<code>sphere.json</code>, \\(k_s=50000\\), after \\(10.00\\,\\mathrm{s}\\)."
+      }
+    ]
+  },
+  {
+    "type": "p",
+    "text": "The soft sheet conforms closely to the sphere and hangs farther below its top, with more stretching and pronounced folds. The default sheet provides an intermediate drape. The stiff sheet resists extension more strongly and keeps a broader, less stretched shape. These are late-time snapshots; small residual motion can remain, particularly for the soft sheet. The scene has no floor beneath the sphere, so hanging cloth below \\(y=0\\) is expected. The recorded minimum heights are \\(-0.2611\\), \\(-0.2320\\), and \\(-0.2017\\), respectively: the softer sheet has the lowest hanging edge, consistent with the visual comparison."
+  },
+  {
+    "type": "figs",
+    "items": [
+      {
+        "src": "assets/plane-540-Phong.png",
+        "caption": "<code>plane.json</code> after \\(6.00\\,\\mathrm{s}\\). Default physical parameters; the sheet is supported just above the plane."
+      }
+    ]
+  },
+  {
+    "type": "h2",
+    "text": "Handling self-collisions"
+  },
+  {
+    "type": "p",
+    "text": "Each substep partitions space into cells with widths \\(3W/N_w\\), \\(3H/N_h\\), and depth equal to the larger of those two dimensions. Floor division assigns positions to cells, including positions with negative coordinates. The spatial map stores pointers to the masses in each occupied cell. Each mass checks only its own cell’s candidates, as in the assignment’s approximate spatial-hashing method, and skips itself."
+  },
+  {
+    "type": "p",
+    "text": "Distinct masses closer than twice the cloth thickness contribute separation vectors. Their average correction is divided by the number of simulation substeps before being applied to the current mass. Exactly coincident masses receive a deterministic opposite direction instead of being silently ignored. A pinned mass is never moved."
+  },
+  {
+    "type": "p",
+    "text": "Packing cell coordinates into a large integer and then converting it to <code>float</code> originally gave equal keys for different cells. The revised implementation interns each integer coordinate triple into a compact <code>float</code> ID, clearing the ID table with each spatial-map rebuild. For these \\(2500\\)-mass scenes, the occupied-cell IDs are exactly representable. This retains the starter’s <code>float</code>-keyed interface without losing low coordinate bits."
+  },
+  {
+    "type": "figs",
+    "items": [
+      {
+        "src": "assets/fold-default-20-Phong.png",
+        "caption": "<code>selfCollision.json</code> at \\(0.22\\,\\mathrm{s}\\): the lower edge first contacts the plane and starts folding."
+      },
+      {
+        "src": "assets/fold-default-60-Phong.png",
+        "caption": "At \\(0.67\\,\\mathrm{s}\\): more of the falling sheet accumulates into folds."
+      },
+      {
+        "src": "assets/fold-default-180-Phong.png",
+        "caption": "At \\(2.00\\,\\mathrm{s}\\): a broader folded pile forms."
+      },
+      {
+        "src": "assets/fold-default-540-Phong.png",
+        "caption": "At \\(6.00\\,\\mathrm{s}\\): the pile has settled further and spread out. Small movements may remain."
+      }
+    ]
+  },
+  {
+    "type": "p",
+    "text": "Self-collision prevents nearby mass samples from occupying the same location, but it is not a continuous triangle-level collision solver. It only considers same-cell point pairs, and it applies partial corrections each substep. Some interpenetration can therefore remain. The folds can also spread and flatten over time because the model lacks a separate friction law between layers of cloth."
+  },
+  {
+    "type": "figs",
+    "items": [
+      {
+        "src": "assets/fold-density-low-120-Phong.png",
+        "caption": "Density \\(15\\); \\(k_s=5000\\); damping \\(0.2\\%\\); \\(t=1.33\\,\\mathrm{s}\\)."
+      },
+      {
+        "src": "assets/fold-density-high-120-Phong.png",
+        "caption": "Density \\(1500\\); \\(k_s=5000\\); damping \\(0.2\\%\\); \\(t=1.33\\,\\mathrm{s}\\)."
+      },
+      {
+        "src": "assets/fold-ks-low-120-Phong.png",
+        "caption": "\\(k_s=500\\); density \\(150\\); damping \\(0.2\\%\\); \\(t=1.33\\,\\mathrm{s}\\)."
+      },
+      {
+        "src": "assets/fold-ks-high-120-Phong.png",
+        "caption": "\\(k_s=50000\\); density \\(150\\); damping \\(0.2\\%\\); \\(t=1.33\\,\\mathrm{s}\\)."
+      },
+      {
+        "src": "assets/fold-density-low-540-Phong.png",
+        "caption": "Density \\(15\\); \\(k_s=5000\\); damping \\(0.2\\%\\); \\(t=6.00\\,\\mathrm{s}\\)."
+      },
+      {
+        "src": "assets/fold-density-high-540-Phong.png",
+        "caption": "Density \\(1500\\); \\(k_s=5000\\); damping \\(0.2\\%\\); \\(t=6.00\\,\\mathrm{s}\\)."
+      },
+      {
+        "src": "assets/fold-ks-low-540-Phong.png",
+        "caption": "\\(k_s=500\\); density \\(150\\); damping \\(0.2\\%\\); \\(t=6.00\\,\\mathrm{s}\\)."
+      },
+      {
+        "src": "assets/fold-ks-high-540-Phong.png",
+        "caption": "\\(k_s=50000\\); density \\(150\\); damping \\(0.2\\%\\); \\(t=6.00\\,\\mathrm{s}\\)."
+      }
+    ]
+  },
+  {
+    "type": "p",
+    "text": "Higher stiffness or lower density makes the sheet resist local deformation more strongly as it reaches the ground. Lower stiffness or higher density makes it easier for gravity to compress and fold the sheet. The paired changes again act through stiffness divided by mass, which explains why the high-density and low-stiffness experiments follow closely related motion. Their detailed fold arrangements also depend on the initial perturbation and the order of positional corrections."
+  },
+  {
+    "type": "h2",
+    "text": "Shaders and material effects"
+  },
+  {
+    "type": "p",
+    "text": "A shader is a program executed at a particular stage of the GPU pipeline. A vertex shader transforms vertex positions into clip space and supplies attributes such as world position, normal, tangent, and UV coordinates. Rasterization interpolates these attributes across triangles. A fragment shader uses the interpolated values, textures, light, and camera to compute a color. The same simulated cloth mesh can therefore display different materials without changing its physical motion."
+  },
+  {
+    "type": "p",
+    "text": "Blinn–Phong combines ambient, diffuse, and specular terms. Ambient light supplies a constant base. Diffuse light depends on the cosine between the surface normal and light direction. The specular term compares the normal to the halfway direction between the viewer and the light, with an exponent controlling highlight sharpness. Both direct-light terms include inverse-square distance attenuation. Here \\(k_a=0.1\\), \\(\\mathbf I_a=(1,1,1)\\), \\(k_s=0.5\\), and the specular exponent is \\(100\\)."
+  },
+  {
+    "type": "equation",
+    "text": "\\[L=k_a I_a+k_d\\frac{I}{r^2}\\max(0,\\mathbf n\\cdot\\mathbf l)+k_s\\frac{I}{r^2}\\max(0,\\mathbf n\\cdot\\mathbf h)^p\\]"
+  },
+  {
+    "type": "figs",
+    "items": [
+      {
+        "src": "assets/pinned4-900-Ambient.png",
+        "caption": "Ambient component only: a constant base reveals the silhouette."
+      },
+      {
+        "src": "assets/pinned4-900-Diffuse.png",
+        "caption": "Diffuse component only: the folds vary with their orientation to the light."
+      },
+      {
+        "src": "assets/pinned4-900-Specular.png",
+        "caption": "Specular component only: highlights concentrate where the halfway vector aligns with the normal."
+      },
+      {
+        "src": "assets/pinned4-900-Phong.png",
+        "caption": "All three Blinn–Phong components combined. The same mesh and lighting are used throughout."
+      }
+    ]
+  },
+  {
+    "type": "p",
+    "text": "Texture mapping samples a color image using the interpolated UV coordinates. The custom texture is a teal and warm cream woven checker pattern with fine alternating threads. Repeating straight lines make the mesh’s changing orientation visible. The native view below applies this color texture directly, without adding the lighting terms."
+  },
+  {
+    "type": "figs",
+    "items": [
+      {
+        "src": "assets/pinned4-900-Texture.png",
+        "caption": "Custom woven-checker texture on the four-corner sheet. Source: <code>textures/report_weave.png</code>."
+      },
+      {
+        "src": "assets/report_weave.png",
+        "caption": "Our original woven-checker color texture, before mapping onto the cloth."
+      }
+    ]
+  },
+  {
+    "type": "p",
+    "text": "Bump mapping uses <code>texture_3.png</code>, rather than the default <code>texture_2.png</code>, as a height map. Finite differences one texel apart estimate \\(d_u\\) and \\(d_v\\). The tangent-space normal \\((-d_u,-d_v,1)\\) is transformed by the tangent–bitangent–normal basis and normalized before evaluating Blinn–Phong. The vertex positions stay fixed, so highlights acquire fine detail while the silhouette remains unchanged."
+  },
+  {
+    "type": "equation",
+    "text": "\\[d_u=[h(u+1/w,v)-h(u,v)]k_h k_n,\\quad d_v=[h(u,v+1/h)-h(u,v)]k_h k_n\\]"
+  },
+  {
+    "type": "p",
+    "text": "Displacement mapping also offsets each vertex along its original normal by height times the height scale. Its fragment shader uses the same perturbed-normal shading as bump mapping. Completing that fragment shader was necessary: the starter placeholder only visualized the unperturbed normal, so moving the vertices alone did not complete the required effect. All bump and displacement comparisons below use the same nondefault height texture, normal scale \\(100\\), and height scale \\(0.02\\)."
+  },
+  {
+    "type": "figs",
+    "items": [
+      {
+        "src": "assets/pinned4-900-Bump.png",
+        "caption": "Bump mapping on the simulated cloth; its geometric boundary is unchanged."
+      },
+      {
+        "src": "assets/shader-sphere-128-0-Bump.png",
+        "caption": "Bump mapping on a sphere with \\(128\\) latitude and longitude subdivisions."
+      },
+      {
+        "src": "assets/shader-sphere-16-0-Bump.png",
+        "caption": "Bump mapping, \\(16\\times 16\\) sphere mesh."
+      },
+      {
+        "src": "assets/shader-sphere-16-0-Displacement.png",
+        "caption": "Displacement mapping, \\(16\\times 16\\) sphere mesh."
+      },
+      {
+        "src": "assets/shader-sphere-128-0-Bump.png",
+        "caption": "Bump mapping, \\(128\\times 128\\) sphere mesh."
+      },
+      {
+        "src": "assets/shader-sphere-128-0-Displacement.png",
+        "caption": "Displacement mapping, \\(128\\times 128\\) sphere mesh."
+      }
+    ]
+  },
+  {
+    "type": "p",
+    "text": "At low mesh resolution, displacement can move only a small number of vertices, so the boundary is coarse and height details between vertices cannot change the geometry. The denser sphere samples the height field more finely and produces a more detailed displaced boundary. Bump mapping evaluates the height differences per fragment; fine lighting detail remains visible on both resolutions, but neither bump render gains a displaced silhouette."
+  },
+  {
+    "type": "p",
+    "text": "For mirror shading, \\(\\mathbf w_o\\) points from the surface toward the camera. Reflecting the incoming direction \\(-\\mathbf w_o\\) about the unit normal \\(\\mathbf n\\) gives \\(\\mathbf w_i=-\\mathbf w_o+2(\\mathbf n\\cdot\\mathbf w_o)\\mathbf n\\). Sampling the cube map with \\(\\mathbf w_i\\) gives the reflected environment. Straight environment features bend across the sphere and cloth folds. The environment is treated as infinitely distant, so this method does not trace nearby objects or reflections between cloth folds."
+  },
+  {
+    "type": "figs",
+    "items": [
+      {
+        "src": "assets/pinned4-900-Mirror.png",
+        "caption": "Environment-mapped mirror material on the cloth."
+      },
+      {
+        "src": "assets/shader-sphere-128-0-Mirror.png",
+        "caption": "The same environment map on a sphere."
+      }
+    ]
+  },
+  {
+    "type": "h2",
+    "text": "Extra credit: Spatially varying wind"
+  },
+  {
+    "type": "p",
+    "text": "We added wind as a force field that varies with both position and simulation time. The Wind panel enables the force and changes its strength and XYZ direction. Existing scenes start with wind disabled; <code>scene/wind.json</code> provides a vertical sheet with only its two top corners pinned: grid indices \\((0,32)\\) and \\((32,32)\\). Pausing freezes the gust clock, and resetting restores both the cloth and the gust phase."
+  },
+  {
+    "type": "p",
+    "text": "Let \\(P\\) be the wind strength, \\(A=\\dfrac{WH}{N_wN_h}\\) the area assigned to one mass, and \\(\\hat{\\mathbf d}\\) the normalized wind direction. Each free mass receives \\(\\mathbf F_{\\mathrm{wind}}(\\mathbf x,t)=AP\\left[1+0.4\\sin(4x+7y+3z-2.5t)\\right]\\hat{\\mathbf d}\\) in addition to gravity and spring forces. The traveling sine wave gives different masses different forces at the same time; a uniform acceleration alone would not satisfy spatial variation. Its multiplier stays between \\(0.6\\) and \\(1.4\\), so gusts change strength without reversing direction. Area weighting keeps the total scale roughly consistent when grid resolution changes. A zero direction or zero strength produces zero force."
+  },
+  {
+    "type": "p",
+    "text": "This is an artistic pressure-like force field, not a fluid solver or an aerodynamic drag model: it does not calculate airflow, occlusion, or the cloth’s projected area. The force therefore does not depend on whether a face points into the wind. Its main purpose is to produce controllable motion while retaining the existing spring, integration, pin, and collision behavior."
+  },
+  {
+    "type": "p",
+    "text": "The comparison uses the same \\(33\\times 33\\) vertical sheet, seed, camera, \\(k_s=5000\\), \\(\\rho=150\\), \\(d=0.2\\%\\), \\(90\\) frames/s and \\(30\\) substeps/frame. The wind direction is \\((0,0,1)\\), perpendicular to the sheet’s initial \\(xy\\)-plane. Strength is \\(1200\\,\\mathrm{N/m^2}\\) for the normal gust and \\(2400\\,\\mathrm{N/m^2}\\) for the stronger gust, in scene units. The wind figures below are native OpenGL captures of the same deterministic C++ simulation states."
+  },
+  {
+    "type": "figs",
+    "items": [
+      {
+        "src": "assets/wind-top2-off-360-Mirror.png",
+        "caption": "Wind disabled, \\(t=4.00\\,\\mathrm{s}\\)."
+      },
+      {
+        "src": "assets/wind-top2-gusts-360-Mirror.png",
+        "caption": "Wind enabled; strength \\(1200\\), \\(t=4.00\\,\\mathrm{s}\\)."
+      },
+      {
+        "src": "assets/wind-top2-strong-360-Mirror.png",
+        "caption": "Wind enabled; strength \\(2400\\), \\(t=4.00\\,\\mathrm{s}\\)."
+      }
+    ]
+  },
+  {
+    "type": "p",
+    "text": "With wind disabled, the sheet hangs nearly vertically beneath the two upper corners. With wind enabled, the free middle and lower edge bow outward in positive \\(z\\) while the two corner vertices remain fixed. At \\(4\\,\\mathrm{s}\\), the mean \\(z\\) coordinate is \\(-0.0002\\) without wind, \\(0.3582\\) at strength \\(1200\\), and \\(0.4726\\) at strength \\(2400\\). The corresponding minimum heights are \\(-0.0812\\), \\(0.0844\\), and \\(0.3566\\). Stronger wind therefore produces a larger outward billow and raises the free lower edge. The mirror material reflects the environment map; its curved reflections make the billowing shape and folds visible without changing the wind forces."
+  },
+  {
+    "type": "figs",
+    "items": [
+      {
+        "src": "assets/wind-top2-gusts-45-Mirror.png",
+        "caption": "Strength \\(1200\\), \\(t=0.50\\,\\mathrm{s}\\)."
+      },
+      {
+        "src": "assets/wind-top2-gusts-90-Mirror.png",
+        "caption": "Strength \\(1200\\), \\(t=1.00\\,\\mathrm{s}\\)."
+      },
+      {
+        "src": "assets/wind-top2-gusts-180-Mirror.png",
+        "caption": "Strength \\(1200\\), \\(t=2.00\\,\\mathrm{s}\\)."
+      },
+      {
+        "src": "assets/wind-top2-gusts-360-Mirror.png",
+        "caption": "Strength \\(1200\\), \\(t=4.00\\,\\mathrm{s}\\)."
+      }
+    ]
+  },
+  {
+    "type": "p",
+    "text": "The time sequence shows the lower portion blowing outward and developing curved folds beneath the fixed top corners. The same two pins, camera, and mirror material are used in every comparison. Motion continues as the gust travels through the cloth; the driven sheet is not expected to reach a static resting state. These seven sampled states remain finite and preserve both pinned vertices. Regression tests also verify spatial and temporal force variation, linear force scaling with strength, the zero-direction case, wind-driven motion, and resetting the gust clock."
+  },
+  {
+    "type": "h2",
+    "text": "Acknowledgement of AI"
+  },
+  {
+    "type": "p",
+    "text": "LLM is used for code debugging and syntax help, better write-up webpage styling, and write-up polishing."
+  }
+]

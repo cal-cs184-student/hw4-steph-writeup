@@ -1,0 +1,4 @@
+
+# Private simulator capture adapter, cached states, and intermediate frames
+.work/
+tools/

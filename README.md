@@ -1,6 +1,9 @@
-# CS184/284A Fall 2026 Homework 4 Write-Up
+# CS184 Homework 4: Cloth Simulation
 
-This is the starter repository for the public Homework 4 write-up website.
+Stephanie Yao and William Xu.
+
+This is the single working directory for the HW4 writeup. The simulator is in
+its sibling `../hw4-steph` checkout.
 
 - Edit `index.html` with your names, links, explanations, and results.
 - Add result images under `assets/` and reference them with relative paths.
